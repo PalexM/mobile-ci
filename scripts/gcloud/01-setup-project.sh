@@ -39,6 +39,13 @@ for sa in mobile-ci-builder play-publisher; do
   gcloud iam service-accounts describe "$sa@$PROJECT_ID.iam.gserviceaccount.com" "${P[@]}" >/dev/null 2>&1 ||
     gcloud iam service-accounts create "$sa" "${P[@]}" --display-name="$sa"
 done
+# Un compte tout juste créé met quelques secondes à être visible par IAM.
+for _ in $(seq 1 12); do
+  gcloud iam service-accounts describe "$BUILDER_SA" "${P[@]}" >/dev/null 2>&1 &&
+    gcloud iam service-accounts describe "$PUBLISHER_SA" "${P[@]}" >/dev/null 2>&1 && break
+  sleep 5
+done
+sleep 10
 # Le compte qui exécute les builds écrit ses journaux, et rien d'autre au niveau projet.
 gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$BUILDER_SA" \
   --role=roles/logging.logWriter --condition=None >/dev/null
