@@ -30,11 +30,16 @@ if [[ "${1:-}" == --integrame-key ]]; then
   echo "▶ Clé d'importation d'integrame → Secret Manager"
   token_version=$(gcloud builds connections describe "$CONNECTION" --region="$REGION" "${P[@]}" \
     --format='value(githubConfig.authorizerCredential.oauthTokenSecretVersion)')
+  # Le jeton est dans un secret régional : projects/…/locations/…/secrets/NOM/versions/N
+  secret=$(sed -E 's#.*/secrets/([^/]+)/versions/.*#\1#' <<<"$token_version")
+  location=$(sed -nE 's#.*/locations/([^/]+)/secrets/.*#\1#p' <<<"$token_version")
+  access=(gcloud secrets versions access "${token_version##*/}" --secret="$secret" "${P[@]}")
+  if [[ -n "$location" ]]; then access+=(--location="$location"); fi
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   # Seuls les deux fichiers de signature sont récupérés, puis effacés à la fin.
   git clone -q --depth 1 --filter=blob:none --no-checkout \
-    "https://git:$(gcloud secrets versions access "$token_version")@github.com/$GITHUB_OWNER/integrame.git" "$work/integrame"
+    "https://git:$("${access[@]}")@github.com/$GITHUB_OWNER/integrame.git" "$work/integrame"
   git -C "$work/integrame" checkout -q HEAD -- .signing/rost-upload.p12 android/signing.properties
   bash ./02-setup-app.sh --app INTEGRAME --repo integrame --secrets-only \
     --keystore "$work/integrame/.signing/rost-upload.p12" \
