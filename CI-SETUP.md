@@ -97,7 +97,7 @@ Pour connaître ton compte de facturation : `gcloud billing accounts list`.
 | A3 | Activer les API : Cloud Build, Secret Manager, Google Play Android Developer, Firebase App Distribution | ☰ → **API et services** → **Bibliothèque** | idem |
 | A4 | Comptes de service `mobile-ci-builder` (exécute les builds) et `play-publisher` (Google Play + Firebase) ; clé de `play-publisher` rangée directement dans le secret `PLAY_SERVICE_ACCOUNT_JSON` | ☰ → **IAM et administration** → **Comptes de service** | idem |
 | A5 | Inviter `play-publisher@palexm-mobile-ci.iam.gserviceaccount.com` dans la Play Console | voir détail ci-dessous | à la main |
-| A6 | Ajouter le projet Cloud à Firebase, pour App Distribution du Solitaire | console.firebase.google.com → **Ajouter un projet** → choisir `palexm-mobile-ci` | à la main |
+| A6 | Firebase : rien à faire, chaque app a déjà son projet (`rost-4d0aa` pour Integrame, `la-cour-vivante-dev` pour le Solitaire) | — | — |
 | A7 | Connecter GitHub à Cloud Build | ☰ → **Cloud Build** → **Dépôts** → onglet **2e génération** → **Créer une connexion hôte** → GitHub → autoriser, puis installer l'app sur `integrame`, `la-cour-vivante` et `mobile-ci` | `01-setup-project.sh` affiche le lien |
 | A8 | Alerte de budget à 1 € | ☰ → **Facturation** → **Budgets et alertes** → **Créer un budget** → 1 € → seuils 1 %, 50 %, 100 % | idem |
 
@@ -143,12 +143,12 @@ centime dépensé. Les seuls coûts possibles sont :
 |---|---|---|
 | B1. Fusionner la PR `ci/setup-pipeline` | à faire | à faire |
 | B2. Créer la branche `develop` | à faire (seule `main` existe) | à faire (seule `main` existe) |
-| B3. App Firebase | existe déjà dans le projet `rost-4d0aa` | à créer : Firebase → projet `palexm-mobile-ci` → ⚙ **Paramètres du projet** → **Vos applications** → **Ajouter une application** → Android → `fr.popsolutions.courvivante` |
+| B3. App Firebase | existe déjà dans le projet `rost-4d0aa` | existe déjà dans le projet `la-cour-vivante-dev` |
 | B4. Lien Firebase ↔ Google Play | facultatif (nous envoyons des APK) | facultatif |
-| B5. Groupe de testeurs `testers` | Firebase `rost-4d0aa` → **App Distribution** → **Testeurs et groupes** → **Ajouter un groupe** « testers » | idem dans `palexm-mobile-ci` |
+| B5. Groupe de testeurs `testers` | Firebase `rost-4d0aa` → **App Distribution** → **Testeurs et groupes** → **Ajouter un groupe** « testers » | idem dans `la-cour-vivante-dev` |
 | B6. Clé → Secret Manager | lue dans `.signing/rost-upload.p12` et `android/signing.properties` (rien à taper) | à extraire du coffre chiffré `mobile/coffre/` avec ta clé de récupération |
 | B7. Les 3 déclencheurs | `02-setup-app.sh` | `02-setup-app.sh` |
-| B8. Premier envoi sur Play à la main | déjà fait (piste interne publiée) | **à faire** : l'AAB 0.13.3 signé sur ton Drive, via la Play Console → **Tests internes** → **Créer une version** |
+| B8. Premier envoi sur Play à la main | déjà fait (app en production) | déjà fait (app en production) |
 | B9. Plan de test (section 8) | à faire | à faire |
 
 ### Integrame — commande B6 + B7
@@ -180,7 +180,7 @@ D=<dossier où l'archive a été ouverte>
 bash scripts/gcloud/02-setup-app.sh --app SOLITAIRE --repo la-cour-vivante \
   --keystore "$D/import-play/solitaire-upload.p12" --alias solitaire-upload \
   --password-file "$D/import-play/mot-de-passe.txt" \
-  --firebase-app-id 1:XXXXXXXXXXXX:android:XXXXXXXXXXXXXXXX \
+  --firebase-app-id 1:890985269074:android:8d596e42ea6fa1455d5c8b \
   --extra-file SOLITAIRE_DEMO_KEYSTORE_BASE64=<(base64 -w0 "$D/<chemin de la clé de démo>") \
   --extra SOLITAIRE_ADMOB_APP_ID --extra SOLITAIRE_ADMOB_REWARDED_ID \
   --extra SOLITAIRE_ADMOB_INTERSTITIAL_ID --extra SOLITAIRE_REVENUECAT_KEY \
@@ -214,7 +214,7 @@ Seul le compte `mobile-ci-builder` peut lire ces secrets, et seulement eux.
 | `SOLITAIRE_ADMOB_REWARDED_ID` | `COUR_ADMOB_REWARDED_ID` | Solitaire (piste interne) |
 | `SOLITAIRE_ADMOB_INTERSTITIAL_ID` | `COUR_ADMOB_INTERSTITIAL_ID` | Solitaire (piste interne) |
 | `SOLITAIRE_REVENUECAT_KEY` | `COUR_REVENUECAT_ANDROID_KEY` (`goog_…`) | Solitaire (piste interne) |
-| `SOLITAIRE_FIREBASE_APP_ID` | App ID Firebase créé à l'étape B3 | Solitaire (testeurs) |
+| `SOLITAIRE_FIREBASE_APP_ID` | App ID Firebase de `fr.popsolutions.courvivante` (projet `la-cour-vivante-dev`) | Solitaire (testeurs) |
 
 Tous ces secrets doivent exister avant le premier build de l'app : Cloud Build les
 charge tous au démarrage.
@@ -263,7 +263,8 @@ une autre clé d'importation.
 5. Pour élargir le déploiement : Play Console → **Production** → **Gérer le déploiement**
    → 50 %, puis 100 %.
 
-⚠️ **Comptes développeur personnels créés après le 13 novembre 2023.** Google bloque la
+ℹ️ Le compte Play « Pop Solutions Groupe » est un compte organisation : la règle suivante ne s'applique pas.
+**Comptes développeur personnels créés après le 13 novembre 2023.** Google bloque la
 production tant qu'un **test fermé** n'a pas réuni **12 testeurs pendant 14 jours d'affilée**.
 La piste interne ne compte pas. Les comptes « organisation » ne sont pas concernés.
 
