@@ -1,0 +1,114 @@
+# __APP_LABEL__ — pipeline Cloud Build (modèle Expo (prebuild) de mobile-ci __MOBILE_CI_REF__).
+#
+#   _LANE=testers   push sur la branche de développement : tests → APK signé → Firebase App Distribution
+#   _LANE=internal  push / merge sur la branche de production : AAB signé → piste interne Google Play
+#   (le tag v* utilise cloudbuild.promote.yaml : promotion en production sans recompiler)
+#
+# Voir CI-SETUP.md dans le dépôt mobile-ci.
+timeout: 2400s
+options:
+  logging: CLOUD_LOGGING_ONLY
+  substitutionOption: ALLOW_LOOSE
+  # Pas de machineType : le pool par défaut utilise e2-standard-2, la seule
+  # machine couverte par les 2 500 minutes gratuites.
+substitutions:
+  _LANE: testers
+  _MOBILE_CI_REF: __MOBILE_CI_REF__
+  _ANDROID_DIR: android
+  _TESTS: npm test
+  _NODE_VERSION: 22.12.0
+  _GRADLE_TESTERS: assembleRelease
+  _APK_DIR: app/build/outputs/apk/release
+  _GRADLE_INTERNAL: bundleRelease
+  _AAB_DIR: app/build/outputs/bundle/release
+  _FIREBASE_GROUPS: testers
+  _PLAY_LANGUAGE: ""
+  _VALIDATE_ONLY: "false"
+availableSecrets:
+  secretManager:
+    - versionName: projects/$PROJECT_ID/secrets/__APP___KEYSTORE_BASE64/versions/latest
+      env: CI_KEYSTORE_BASE64
+    - versionName: projects/$PROJECT_ID/secrets/__APP___KEYSTORE_PASSWORD/versions/latest
+      env: CI_KEYSTORE_PASSWORD
+    - versionName: projects/$PROJECT_ID/secrets/__APP___KEY_ALIAS/versions/latest
+      env: CI_KEY_ALIAS
+    - versionName: projects/$PROJECT_ID/secrets/__APP___KEY_PASSWORD/versions/latest
+      env: CI_KEY_PASSWORD
+    - versionName: projects/$PROJECT_ID/secrets/__APP___FIREBASE_APP_ID/versions/latest
+      env: FIREBASE_APP_ID
+    - versionName: projects/$PROJECT_ID/secrets/PLAY_SERVICE_ACCOUNT_JSON/versions/latest
+      env: PLAY_SERVICE_ACCOUNT_JSON
+steps:
+  - id: prepare
+    name: ruby:3.3.6-bookworm
+    entrypoint: bash
+    env:
+      - LANE=${_LANE}
+      - SHORT_SHA=$SHORT_SHA
+      - MOBILE_CI_REF=${_MOBILE_CI_REF}
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        git clone --quiet --depth 1 --branch "$${MOBILE_CI_REF}" https://github.com/PalexM/mobile-ci.git .mobile-ci
+        bash .mobile-ci/ci/prepare.sh
+
+  - id: js
+    name: node:22.12.0-bookworm
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        npm ci --no-audit --no-fund
+        if [ "${_LANE}" = testers ]; then ${_TESTS}; fi
+        # Génère le projet Android natif à partir d'app.json (partie iOS non touchée).
+        npx expo prebuild --platform android --no-install --clean
+        node -p "'CI_VERSION_NAME=' + (require('./app.json').expo.version || '')" >> .ci/version.env
+
+  - id: android
+    name: saschpe/android-sdk:36-jdk21.0.10_7
+    entrypoint: bash
+    secretEnv: [CI_KEYSTORE_BASE64, CI_KEYSTORE_PASSWORD, CI_KEY_ALIAS, CI_KEY_PASSWORD]
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        set -a; source .ci/version.env; set +a
+        source .mobile-ci/ci/keystore.sh
+        source .mobile-ci/ci/tools.sh --node ${_NODE_VERSION}
+        bash .mobile-ci/ci/gradle/apply-overrides.sh android/app
+        cd ${_ANDROID_DIR}
+        chmod +x gradlew
+        gradle_run() { ./gradlew --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" "$$@"; }
+        if [ "${_LANE}" = testers ]; then
+          gradle_run ${_GRADLE_TESTERS}
+          cp "$$(ls -t ${_APK_DIR}/*.apk | head -n 1)" /workspace/.ci/app.apk
+        else
+          gradle_run ${_GRADLE_INTERNAL}
+          cp "$$(ls -t ${_AAB_DIR}/*.aab | head -n 1)" /workspace/.ci/app.aab
+        fi
+        rm -f "$$CI_KEYSTORE_PATH"
+
+  - id: deliver
+    name: ruby:3.3.6-bookworm
+    entrypoint: bash
+    secretEnv: [PLAY_SERVICE_ACCOUNT_JSON, FIREBASE_APP_ID]
+    env:
+      - MOBILE_CI_REF=${_MOBILE_CI_REF}
+      - SHORT_SHA=$SHORT_SHA
+      - FIREBASE_GROUPS=${_FIREBASE_GROUPS}
+      - PLAY_LANGUAGE=${_PLAY_LANGUAGE}
+      - CI_VALIDATE_ONLY=${_VALIDATE_ONLY}
+      - CI=true
+      - LANG=C.UTF-8
+      - LC_ALL=C.UTF-8
+      - FASTLANE_SKIP_UPDATE_CHECK=1
+      - FASTLANE_HIDE_CHANGELOG=1
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        export BUNDLE_GEMFILE=$$PWD/.mobile-ci/Gemfile BUNDLE_PATH=/workspace/.bundle
+        bundle install --quiet --jobs 2
+        bundle exec fastlane android ${_LANE}

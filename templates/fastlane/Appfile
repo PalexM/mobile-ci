@@ -1,0 +1,4 @@
+# Identité Google Play de l'app. La clé du compte de service n'est jamais
+# dans le dépôt : en CI elle arrive par Secret Manager (PLAY_SERVICE_ACCOUNT_JSON),
+# en local par la variable PLAY_JSON_KEY_FILE.
+package_name("__PACKAGE__")

@@ -1,0 +1,27 @@
+// mobile-ci — appliqué UNIQUEMENT pendant un build Cloud Build, pour les projets
+// Android générés (Expo prebuild) ou sans réglage de signature par variables
+// d'environnement (React Native, Flutter). Le dépôt de l'app n'est pas modifié :
+// l'étape de build ajoute « apply from » à la fin de android/app/build.gradle(.kts).
+// Variables lues : CI_VERSION_CODE, CI_VERSION_SUFFIX, CI_KEYSTORE_PATH,
+// CI_KEYSTORE_PASSWORD, CI_KEY_ALIAS, CI_KEY_PASSWORD.
+def ciEnv = { String key -> (System.getenv(key) ?: '').trim() }
+
+android {
+    if (ciEnv('CI_VERSION_CODE')) {
+        defaultConfig.versionCode = ciEnv('CI_VERSION_CODE').toInteger()
+    }
+    if (ciEnv('CI_VERSION_SUFFIX')) {
+        defaultConfig.versionNameSuffix = ciEnv('CI_VERSION_SUFFIX')
+    }
+    if (ciEnv('CI_KEYSTORE_PATH')) {
+        signingConfigs {
+            ciUpload {
+                storeFile file(ciEnv('CI_KEYSTORE_PATH'))
+                storePassword ciEnv('CI_KEYSTORE_PASSWORD')
+                keyAlias ciEnv('CI_KEY_ALIAS')
+                keyPassword ciEnv('CI_KEY_PASSWORD')
+            }
+        }
+        buildTypes.release.signingConfig = signingConfigs.ciUpload
+    }
+}

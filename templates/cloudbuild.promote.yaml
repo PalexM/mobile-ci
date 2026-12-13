@@ -1,0 +1,40 @@
+# Tag v* : promotion du build de la piste interne vers la PRODUCTION (10 %),
+# sans recompiler. Généré par mobile-ci __MOBILE_CI_REF__ — voir CI-SETUP.md.
+timeout: 900s
+options:
+  logging: CLOUD_LOGGING_ONLY
+  substitutionOption: ALLOW_LOOSE
+  # Pas de machineType : le pool par défaut utilise e2-standard-2, la seule
+  # machine couverte par les 2 500 minutes gratuites.
+substitutions:
+  _MOBILE_CI_REF: __MOBILE_CI_REF__
+  _ROLLOUT: "0.1"
+  _VALIDATE_ONLY: "false"
+availableSecrets:
+  secretManager:
+    - versionName: projects/$PROJECT_ID/secrets/PLAY_SERVICE_ACCOUNT_JSON/versions/latest
+      env: PLAY_SERVICE_ACCOUNT_JSON
+steps:
+  - id: promote
+    name: ruby:3.3.6-bookworm
+    entrypoint: bash
+    secretEnv: [PLAY_SERVICE_ACCOUNT_JSON]
+    env:
+      - MOBILE_CI_REF=${_MOBILE_CI_REF}
+      - SHORT_SHA=$SHORT_SHA
+      - PLAY_ROLLOUT=${_ROLLOUT}
+      - CI_VALIDATE_ONLY=${_VALIDATE_ONLY}
+      - CI=true
+      - LANG=C.UTF-8
+      - LC_ALL=C.UTF-8
+      - FASTLANE_SKIP_UPDATE_CHECK=1
+      - FASTLANE_HIDE_CHANGELOG=1
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        git clone --quiet --depth 1 --branch "$${MOBILE_CI_REF}" https://github.com/PalexM/mobile-ci.git .mobile-ci
+        export BUNDLE_GEMFILE=$$PWD/.mobile-ci/Gemfile BUNDLE_PATH=/workspace/.bundle
+        bundle install --quiet --jobs 2
+        echo "Tag $TAG_NAME (commit $SHORT_SHA)"
+        bundle exec fastlane android production

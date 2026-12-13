@@ -1,0 +1,8 @@
+# Toute la logique (lanes testers, internal, production, rollout) vit dans le
+# dépôt partagé mobile-ci, à une version figée. Ne rien ajouter ici : modifier
+# mobile-ci, publier une nouvelle version, puis mettre à jour MOBILE_CI_REF.
+import_from_git(
+  url: "https://github.com/PalexM/mobile-ci.git",
+  branch: ENV.fetch("MOBILE_CI_REF", "__MOBILE_CI_REF__"),
+  path: "fastlane/Fastfile"
+)

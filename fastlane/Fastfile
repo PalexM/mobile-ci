@@ -1,0 +1,232 @@
+# encoding: utf-8
+# mobile-ci — lanes Fastlane communes à toutes les apps Android.
+#
+# Chaque app importe ce fichier (voir templates/fastlane/Fastfile). Ce qui est
+# propre à une app vient de son Appfile (package_name) et de ces variables :
+#
+#   PLAY_SERVICE_ACCOUNT_JSON  clé JSON du compte de service (Secret Manager)
+#   PLAY_JSON_KEY_FILE         en local : chemin de cette même clé (à la place)
+#   FIREBASE_APP_ID            identifiant Firebase de l'app (1:123:android:abc)
+#   FIREBASE_GROUPS            groupes de testeurs, séparés par des virgules (défaut : testers)
+#   CI_ARTIFACT                fichier à envoyer (défaut : .ci/app.apk ou .ci/app.aab)
+#   CI_VERSION_NAME            versionName affiché dans le nom de la version Play
+#   CI_VALIDATE_ONLY=true      Google Play vérifie l'envoi sans rien publier
+#   PLAY_RELEASE_STATUS        completed (défaut) ou draft pour une app jamais publiée
+#   PLAY_LANGUAGE              langue de la fiche Play pour les notes (ex. fr-FR) ; vide = pas de notes
+#   PLAY_ROLLOUT               part du déploiement en production (défaut 0.1 = 10 %)
+#   SHORT_SHA                  commit du tag (fourni par Cloud Build) pour la lane production
+#
+# Lanes : testers (Firebase App Distribution), internal (piste interne Play),
+#         production (promotion du build interne, sans recompiler), rollout.
+
+require "json"
+require "net/http"
+require "uri"
+require "stringio"
+require "fileutils"
+require "googleauth"
+
+default_platform(:android)
+
+# Méthodes plutôt que constantes : ce fichier est importé dans le Fastfile de chaque app.
+def ci_dir
+  ENV.fetch("CI_DIR", "/workspace/.ci")
+end
+
+def fad_api
+  "https://firebaseappdistribution.googleapis.com"
+end
+
+# ---------------------------------------------------------------- utilitaires
+
+def ci_env
+  path = File.join(ci_dir, "version.env")
+  return {} unless File.exist?(path)
+  File.readlines(path).map(&:strip).reject(&:empty?).to_h { |line| line.split("=", 2) }
+end
+
+def required_env(name)
+  value = ENV[name].to_s.strip
+  UI.user_error!("Variable manquante : #{name}") if value.empty?
+  value
+end
+
+def ci_artifact(extension)
+  path = ENV["CI_ARTIFACT"].to_s.strip
+  path = File.join(ci_dir, "app.#{extension}") if path.empty?
+  UI.user_error!("Fichier à envoyer introuvable : #{path}") unless File.file?(path)
+  path
+end
+
+# Notes de version tronquées proprement (Google Play : 500 caractères).
+def release_notes(limit)
+  path = File.join(ci_dir, "release-notes.txt")
+  text = File.exist?(path) ? File.read(path, encoding: "UTF-8").scrub.strip : ""
+  text = "Build #{ci_env['CI_SHORT_SHA']}" if text.empty?
+  text.length > limit ? "#{text[0, limit - 1]}…" : text
+end
+
+# Le nom de la version Play contient le commit : la lane production s'en sert
+# pour vérifier qu'elle promeut bien le build du commit tagué.
+def play_release_name
+  env = ci_env
+  name = ENV["CI_VERSION_NAME"].to_s.strip
+  name = env["CI_VERSION_NAME"].to_s if name.empty?
+  [name.empty? ? nil : name, "(#{env['CI_VERSION_CODE']})", env["CI_SHORT_SHA"]].compact.join(" ")
+end
+
+def play_credentials
+  data = ENV["PLAY_SERVICE_ACCOUNT_JSON"].to_s
+  return { json_key_data: data } unless data.strip.empty?
+  file = ENV["PLAY_JSON_KEY_FILE"].to_s.strip
+  return { json_key: file } unless file.empty?
+  UI.user_error!("Clé du compte de service absente : PLAY_SERVICE_ACCOUNT_JSON (CI) ou PLAY_JSON_KEY_FILE (local).")
+end
+
+def validate_only?
+  ENV["CI_VALIDATE_ONLY"].to_s.strip.downcase == "true"
+end
+
+# ------------------------------------------------- Firebase App Distribution
+
+def google_access_token
+  scope = ["https://www.googleapis.com/auth/cloud-platform"]
+  data = ENV["PLAY_SERVICE_ACCOUNT_JSON"].to_s
+  file = ENV["PLAY_JSON_KEY_FILE"].to_s.strip
+  credentials =
+    if !data.strip.empty?
+      Google::Auth::ServiceAccountCredentials.make_creds(json_key_io: StringIO.new(data), scope: scope)
+    elsif !file.empty?
+      File.open(file) { |io| Google::Auth::ServiceAccountCredentials.make_creds(json_key_io: io, scope: scope) }
+    else
+      Google::Auth.get_application_default(scope)
+    end
+  credentials.fetch_access_token!["access_token"]
+end
+
+def fad_call(verb, url, token, body: nil, headers: {})
+  uri = URI(url)
+  request = Net::HTTP.const_get(verb).new(uri)
+  request["Authorization"] = "Bearer #{token}"
+  headers.each { |key, value| request[key] = value }
+  if body.is_a?(Hash)
+    request["Content-Type"] = "application/json"
+    request.body = JSON.generate(body)
+  elsif body
+    request.body = body
+  end
+  response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 30, read_timeout: 900) do |http|
+    http.request(request)
+  end
+  unless response.is_a?(Net::HTTPSuccess)
+    UI.user_error!("Firebase App Distribution a répondu #{response.code} : #{response.body.to_s[0, 600]}")
+  end
+  response.body.to_s.strip.empty? ? {} : JSON.parse(response.body)
+end
+
+# --------------------------------------------------------------------- lanes
+
+platform :android do
+  desc "Envoie l'APK aux testeurs Firebase App Distribution, avec les notes tirées des commits"
+  lane :testers do
+    app_id = required_env("FIREBASE_APP_ID")
+    project_number = app_id.split(":")[1].to_s
+    UI.user_error!("FIREBASE_APP_ID invalide (attendu 1:NUMÉRO:android:…)") unless project_number.match?(/\A\d+\z/)
+    file = ci_artifact("apk")
+    groups = ENV.fetch("FIREBASE_GROUPS", "testers").split(",").map(&:strip).reject(&:empty?)
+    token = google_access_token
+    app = "projects/#{project_number}/apps/#{app_id}"
+
+    UI.message("Envoi de #{File.basename(file)} (#{(File.size(file) / 1_048_576.0).round(1)} Mo) vers Firebase…")
+    operation = fad_call("Post", "#{fad_api}/upload/v1/#{app}/releases:upload", token,
+                         body: File.binread(file),
+                         headers: { "Content-Type" => "application/octet-stream",
+                                    "X-Goog-Upload-File-Name" => File.basename(file),
+                                    "X-Goog-Upload-Protocol" => "raw" })
+    release = nil
+    120.times do
+      status = fad_call("Get", "#{fad_api}/v1/#{operation['name']}", token)
+      if status["done"]
+        UI.user_error!("Firebase a refusé le fichier : #{status['error']}") if status["error"]
+        release = status.dig("response", "release")
+        break
+      end
+      sleep 5
+    end
+    UI.user_error!("Firebase n'a pas terminé le traitement du fichier dans les 10 minutes.") unless release
+
+    fad_call("Patch", "#{fad_api}/v1/#{release['name']}?updateMask=release_notes.text", token,
+             body: { releaseNotes: { text: release_notes(15_000) } })
+    fad_call("Post", "#{fad_api}/v1/#{release['name']}:distribute", token, body: { groupAliases: groups })
+    UI.success("Version #{release['displayVersion']} (#{release['buildVersion']}) envoyée aux groupes : #{groups.join(', ')}")
+  end
+
+  desc "Envoie l'AAB signé sur la piste INTERNE de Google Play"
+  lane :internal do
+    aab = ci_artifact("aab")
+    env = ci_env
+    options = {
+      track: "internal",
+      aab: aab,
+      release_status: ENV.fetch("PLAY_RELEASE_STATUS", "completed"),
+      version_name: play_release_name,
+      skip_upload_apk: true,
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      validate_only: validate_only?
+    }
+    language = ENV["PLAY_LANGUAGE"].to_s.strip
+    if language.empty?
+      options[:skip_upload_changelogs] = true
+    else
+      folder = File.join(ci_dir, "metadata")
+      notes = File.join(folder, language, "changelogs", "#{env['CI_VERSION_CODE']}.txt")
+      FileUtils.mkdir_p(File.dirname(notes))
+      File.write(notes, release_notes(500))
+      options[:metadata_path] = folder
+    end
+    upload_to_play_store(**options, **play_credentials)
+    UI.success(validate_only? ? "Vérification Google Play réussie (rien n'a été publié)." :
+                               "Version « #{play_release_name} » publiée sur la piste interne.")
+  end
+
+  desc "Promeut le build de la piste interne vers la PRODUCTION (déploiement progressif), sans recompiler"
+  lane :production do
+    sha = ENV["SHORT_SHA"].to_s.strip
+    UI.user_error!("Commit du tag inconnu : SHORT_SHA est vide.") if sha.empty?
+    names = google_play_track_release_names(track: "internal", **play_credentials)
+    unless names.any? { |name| name.include?(sha) }
+      UI.user_error!("La piste interne ne contient pas le build du commit #{sha} (versions : #{names.join(', ')}). " \
+                     "Pose le tag sur le dernier commit de la branche de production, une fois son build interne terminé.")
+    end
+    code = google_play_track_version_codes(track: "internal", **play_credentials).max
+    rollout = ENV.fetch("PLAY_ROLLOUT", "0.1")
+    upload_to_play_store(
+      track: "internal",
+      track_promote_to: "production",
+      version_code: code,
+      rollout: rollout,
+      track_promote_release_status: rollout.to_f >= 1 ? "completed" : "inProgress",
+      skip_upload_apk: true, skip_upload_aab: true, skip_upload_metadata: true,
+      skip_upload_changelogs: true, skip_upload_images: true, skip_upload_screenshots: true,
+      validate_only: validate_only?,
+      **play_credentials
+    )
+    UI.success("Version #{code} promue en production pour #{(rollout.to_f * 100).round} % des utilisateurs.")
+  end
+
+  desc "Change la part du déploiement en production (PLAY_ROLLOUT=0.5, puis 1 pour tout le monde)"
+  lane :rollout do
+    rollout = required_env("PLAY_ROLLOUT")
+    upload_to_play_store(
+      track: "production",
+      rollout: rollout,
+      release_status: rollout.to_f >= 1 ? "completed" : "inProgress",
+      skip_upload_apk: true, skip_upload_aab: true, skip_upload_metadata: true,
+      skip_upload_changelogs: true, skip_upload_images: true, skip_upload_screenshots: true,
+      validate_only: validate_only?,
+      **play_credentials
+    )
+  end
+end
