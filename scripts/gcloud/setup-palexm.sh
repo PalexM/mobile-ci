@@ -34,7 +34,11 @@ if [[ "${1:-}" == --integrame-key ]]; then
   secret=$(sed -E 's#.*/secrets/([^/]+)/versions/.*#\1#' <<<"$token_version")
   location=$(sed -nE 's#.*/locations/([^/]+)/secrets/.*#\1#p' <<<"$token_version")
   access=(gcloud secrets versions access "${token_version##*/}" --secret="$secret" "${P[@]}")
-  if [[ -n "$location" ]]; then access+=(--location="$location"); fi
+  if [[ -n "$location" ]]; then
+    # Un secret régional se lit sur le point d'accès régional de Secret Manager.
+    access=(env "CLOUDSDK_API_ENDPOINT_OVERRIDES_SECRETMANAGER=https://secretmanager.$location.rep.googleapis.com/"
+            "${access[@]}" --location="$location")
+  fi
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   # Seuls les deux fichiers de signature sont récupérés, puis effacés à la fin.
