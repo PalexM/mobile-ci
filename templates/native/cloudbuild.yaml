@@ -53,7 +53,7 @@ steps:
         bash .mobile-ci/ci/prepare.sh
 
   - id: android
-    name: saschpe/android-sdk:36-jdk21.0.10_7
+    name: ghcr.io/cirruslabs/android-sdk:36@sha256:f9b3ea9ed2b5fc9522adae82c7b4622ab7aa54207ef532c8e615a347dca08f31
     entrypoint: bash
     secretEnv: [CI_KEYSTORE_BASE64, CI_KEYSTORE_PASSWORD, CI_KEY_ALIAS, CI_KEY_PASSWORD]
     args:

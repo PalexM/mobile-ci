@@ -65,7 +65,7 @@ signature locaux et le `versionCode` écrit dans le dépôt.
 | `scripts/gcloud/` | checklists A et B automatisées |
 
 **Images de build** (publiques, versions figées, rien dans Artifact Registry) :
-- `saschpe/android-sdk:36-jdk21.0.10_7`
+- `ghcr.io/cirruslabs/android-sdk:36` (figée par empreinte sha256 ; JDK 21, SDK 36, s'exécute en administrateur)
 - `node:22.12.0-bookworm`
 - `ruby:3.3.6-bookworm`
 
@@ -335,7 +335,7 @@ Pour économiser des minutes :
 | `Firebase App Distribution a répondu 403` | rôle Firebase App Distribution Admin absent dans ce projet Firebase (`FIREBASE_PROJECTS` dans `config.env`) |
 | `La piste interne ne contient pas le build du commit …` | le tag n'est pas sur le commit publié en interne, ou le build interne n'était pas terminé |
 | `You can't rollout this release` / production refusée | test fermé à 12 testeurs exigé (section 6) |
-| image `saschpe/…` refusée (`toomanyrequests`) | limite Docker Hub : relancer plus tard |
+| image `node`/`ruby` refusée (`toomanyrequests`) | limite Docker Hub : relancer plus tard |
 
 ## 11. Mettre à jour mobile-ci
 
